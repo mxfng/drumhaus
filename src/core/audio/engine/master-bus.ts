@@ -13,7 +13,6 @@ import {
   BiquadFilter,
   Compressor,
   Delay,
-  Distortion,
   Filter,
   Gain,
   Limiter,
@@ -47,6 +46,7 @@ import {
   MASTER_REVERB_PRE_FILTER_FREQ,
   MASTER_SATURATION_OVERSAMPLE,
 } from "./constants";
+import { Saturation } from "./fx/saturation";
 import {
   applySplitFilterWithRamp,
   createSplitFilterNode,
@@ -95,7 +95,7 @@ interface MasterBusNodes {
   reverb: Reverb;
   reverbSendGain: Gain; // Controls reverb send amount
   // Output processing
-  saturation: Distortion; // User-controllable crunchier saturation for drums
+  saturation: Saturation; // User-controllable crunchier saturation for drums
   presenceDip: BiquadFilter; // Tames harsh 3-5kHz range
   highShelf: BiquadFilter; // Rolls off harsh highs
   limiter: Limiter;
@@ -213,7 +213,7 @@ class MasterBus {
       nodes.saturation.distortion = settings.saturationAmount;
     }
     if (changed("saturationWet")) {
-      nodes.saturation.wet.value = settings.saturationWet;
+      nodes.saturation.wet = settings.saturationWet;
     }
 
     // Effect send settings
@@ -440,7 +440,10 @@ function createOutputCeilingCurve(): Float32Array {
  */
 function createOutputSection(settings: MasterChainSettings) {
   // Drum saturation: crunchier user-controllable distortion
-  const saturation = new Distortion({
+  // Built from plain Gains, not Tone's Distortion: a Tone Effect's CrossFade
+  // can come up permanently silent, and this node is in series (see
+  // fx/saturation.ts).
+  const saturation = new Saturation({
     distortion: settings.saturationAmount,
     oversample: MASTER_SATURATION_OVERSAMPLE,
     wet: settings.saturationWet,

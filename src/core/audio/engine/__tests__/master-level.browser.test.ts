@@ -5,21 +5,18 @@
  * before init, and staying functional across rebuild(), which exercises
  * the doInit reattachment path.
  *
- * HARNESS NOTE (issue #348): loudness itself is deliberately not asserted
- * in vitest browser mode. The taps DO read real loudness under automation
- * once the live graph is initialized (initLiveGraph) and the pattern has
- * hits - the old belief that they cannot was a harness gap (no
- * engine.init(), so channels fed nothing). But this suite runs every
- * browser test file against ONE shared chromium, and on CI runners a
- * realtime context created mid-run intermittently renders silent (context
- * "running", clock advancing, rendered output all zeros) depending on
- * which files ran before it - an audio-stack limitation of the shared
- * browser, not an engine defect. Loudness is therefore asserted in the
- * Playwright e2e suite instead (night-visualizer.spec.ts), where each
- * test gets a fresh page with a single AudioContext.
+ * HARNESS NOTE (issue #348, revised): an earlier note here blamed
+ * intermittent live silence in this shared-browser suite (context
+ * "running", clock advancing, output all zeros) on the browser's audio
+ * stack. It was an engine defect: the master saturation stage was a Tone
+ * Effect whose CrossFade can come up permanently silent when the bus is
+ * built on a busy page (see fx/saturation.ts). The loudness test below
+ * guards it. The race is timing-dependent, so the guard catches a
+ * regression often, not on every run.
  */
 
 import { describe, expect, it } from "vitest";
+import { userEvent } from "vitest/browser";
 
 import { AudioEngine } from "@/core/audio/engine";
 import {
@@ -56,6 +53,47 @@ describe("master output level tap", () => {
     const engine = await makeEngine();
     try {
       expect(engine.getMasterLevelDb()).toBeLessThanOrEqual(SILENCE_DB);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it("passes live signal to the master output, before and after rebuild()", async () => {
+    // Regression guard for the silent master bus: the in-series saturation
+    // stage used to be a Tone Effect whose internal CrossFade can come up
+    // permanently silent when the bus is built on a busy page (see
+    // fx/saturation.ts). Every channel still played; the master read
+    // -Infinity.
+    const engine = await createFixtureEngine({
+      pattern: makePattern({
+        steps: [0, 2, 4, 6, 8, 10, 12, 14].map((step) => ({ voice: 0, step })),
+      }),
+      instruments: [makeInstrument(0, "kick")],
+      sampleUrls: [makeClickSampleUrl()],
+      bpm: 240,
+      initLiveGraph: true,
+    });
+
+    async function peakDb(ms: number): Promise<number> {
+      let peak = -Infinity;
+      const end = performance.now() + ms;
+      while (performance.now() < end) {
+        peak = Math.max(peak, engine.getMasterLevelDb());
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      return peak;
+    }
+
+    try {
+      await userEvent.click(document.body);
+      await engine.play();
+      expect(await peakDb(1500)).toBeGreaterThan(SILENCE_DB);
+
+      await engine.rebuild();
+      if (engine.getDiagnostics().transportState !== "started") {
+        await engine.play();
+      }
+      expect(await peakDb(1500)).toBeGreaterThan(SILENCE_DB);
     } finally {
       engine.dispose();
     }
